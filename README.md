@@ -4,6 +4,34 @@ This is a special experimental Bitchat bridge branch that allows
 you to create a special bridge device that will relay messages
 between Bitchat and MeshCore users.
 
+**The idea:** almost everyone has a phone with Bluetooth, but Bluetooth
+reaches tens of metres. MeshCore/LoRa reaches kilometres, but needs a
+dedicated radio. A bridge node does both: Bitchat phones near it talk to
+it over BLE, and it relays the public `#mesh` channel across the LoRa
+mesh, and back.
+
+```text
+  Bitchat phones  <-- BLE -->  [ bridge node ]  <-- LoRa -->  MeshCore mesh  <-->  MeshCore apps
+  (Android / iOS)              MeshCore-BitChat               (repeaters, companions)
+```
+
+### Two firmwares, same bridge
+
+| | MeshCore-BitChat (this repo) | ZephCore-BitChat |
+|---|---|---|
+| Base | Original MeshCore, Arduino/PlatformIO | [ZephCore](https://github.com/liquidraver/ZephCore), Zephyr RTOS |
+| Repo | you are here | [jooray/zephcore-bitchat](https://github.com/jooray/zephcore-bitchat) |
+| Release | [v0.9-bitchat](https://github.com/jooray/MeshCore-BitChat/releases/tag/v0.9-bitchat) (37 board builds) | [v0.9-zephcore-bitchat](https://github.com/jooray/zephcore-bitchat/releases/tag/v0.9-zephcore-bitchat) (35 board builds) |
+| RTOS / BLE stack | Arduino (FreeRTOS on ESP32, SoftDevice on nRF52) | Zephyr, one BLE stack for every chip |
+| Boards | ESP32 (full), nRF52 (limited) | nRF52840, ESP32-S3, nRF54L15 |
+
+Both speak the same MeshCore protocol over the air and the same Bitchat
+protocol over BLE, and they share the `#mesh` channel and the
+`bitchat_region` scoping idea. Pick the Zephyr one if you want the newer,
+leaner implementation; pick this one if you want to stay on the original
+MeshCore firmware. More on the idea and how it works:
+[cypherpunk.today/meshcore-bitchat](https://cypherpunk.today/meshcore-bitchat/).
+
 <!-- jooray-links:start -->
 ### More from me
 
