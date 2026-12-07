@@ -1,9 +1,16 @@
 #include <Arduino.h>   // needed for PlatformIO
+#include <new>
 #include <Mesh.h>
 #include "MyMesh.h"
+#include <helpers/bitchat/BitchatDebugSerial.h>  // BITCHAT_SERIAL: silent unless BITCHAT_DEBUG_SERIAL=1
 
 #if defined(NRF52_SERIES) && defined(ENABLE_BITCHAT)  // stack diagnostics live in the bitchat sources
 extern "C" void print_stack_usage(void);
+#endif
+
+#if defined(ENABLE_WIFI_INTERFACE) && defined(ENABLE_ESP_MDNS)
+#define HAS_ESP_MDNS
+#include <ESPmDNS.h>
 #endif
 
 // Believe it or not, this std C function is busted on some platforms!
@@ -116,15 +123,9 @@ MultiSerialInterface interface_manager;
 #endif
 
 /* GLOBAL OBJECTS */
-#ifdef DISPLAY_CLASS
-  #include "UITask.h"
-  UITask ui_task(&board, &interface_manager);
-#endif
-
 #if defined(ENABLE_BITCHAT) && (defined(ESP32) || defined(NRF52_PLATFORM))
   #include <helpers/bitchat/BitchatBridge.h>
 #endif
-
 StdRNG fast_rng;
 SimpleMeshTables tables;
 MyMesh the_mesh(radio_driver, fast_rng, rtc_clock, tables, store);
@@ -149,11 +150,15 @@ void halt() {
   bool wifi_enabled = false;   // set at boot from prefs; false also when the effective SSID is blank
 #endif
 
+#if defined(DISPLAY_CLASS) && defined(EINK_REFRESH_LOOP)
+static void loopDuringDisplayRefresh();
+#endif
+
 void setup() {
   Serial.begin(115200);
 
-  // Early debug - wait for USB serial on NRF52
-  #if defined(NRF52_PLATFORM)
+  // Debug builds only (-D BITCHAT_DEBUG_SERIAL=1): wait for the USB serial console on NRF52
+  #if defined(NRF52_PLATFORM) && BITCHAT_DEBUG_SERIAL_ENABLED
   // Wait for USB serial to be ready (with timeout)
   uint32_t serialWaitStart = millis();
   while (!Serial && (millis() - serialWaitStart < 3000)) {
@@ -161,12 +166,12 @@ void setup() {
   }
   // Serial port ready - skip boot wait since crashes happen much later
   #endif
-  Serial.println("\n\n=== BOOT START ===");
-  Serial.flush();
+  BITCHAT_SERIAL.println("\n\n=== BOOT START ===");
+  BITCHAT_SERIAL.flush();
 
   board.begin();
-  Serial.println("board.begin() done");
-  Serial.flush();
+  BITCHAT_SERIAL.println("board.begin() done");
+  BITCHAT_SERIAL.flush();
 
 #if defined(NRF52_SERIES) && defined(ENABLE_BITCHAT)  // stack diagnostics live in the bitchat sources
   // Paint ISR stack with canary pattern for high-water marking
@@ -177,8 +182,8 @@ void setup() {
   for (uint32_t i = 0; i < isr_stack_words; i++) {
       isr_stack_ptr[i] = 0xa5a5a5a5;  // FreeRTOS canary pattern
   }
-  Serial.println("ISR stack painted with canary pattern");
-  Serial.flush();
+  BITCHAT_SERIAL.println("ISR stack painted with canary pattern");
+  BITCHAT_SERIAL.flush();
 #endif
 
 #ifdef HAS_EXTERNAL_WATCHDOG
@@ -251,7 +256,13 @@ void setup() {
 
 // add bluetooth interface
 #if defined(BLE_PIN_CODE)
-  bluetooth_interface.begin(BLE_NAME_PREFIX, the_mesh.getNodePrefs()->node_name, the_mesh.getBLEPin());
+  char *prefix = BLE_NAME_PREFIX;
+  char *ble_name = the_mesh.getNodePrefs()->node_name;
+  if (the_mesh.getNodePrefs()->ble_name[0]) {
+    prefix = "";
+    ble_name = the_mesh.getNodePrefs()->ble_name;
+  }
+  bluetooth_interface.begin((const char *) prefix, ble_name, the_mesh.getBLEPin());
   interface_manager.addInterface(InterfaceType::Bluetooth, &bluetooth_interface);
 #endif
 
@@ -311,6 +322,36 @@ void setup() {
   interface_manager.addInterface(InterfaceType::Ethernet, &ethernet_interface);
 #endif
 
+#ifdef HAS_ESP_MDNS
+  const char* nodeName = the_mesh.getNodeName();
+
+  // "meshcore_" prefix + sanitized node name, capped at 63 chars (max DNS label length)
+  char mdnsName[64];
+  const size_t prefixLen = snprintf(mdnsName, sizeof(mdnsName), "meshcore_");
+  size_t pos = prefixLen;
+  for (size_t i = 0; nodeName[i] != '\0' && pos < sizeof(mdnsName) - 1; ++i) {
+    const char c = nodeName[i];
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+        (c >= '0' && c <= '9') || c == '-' || c == '_') {
+      mdnsName[pos++] = c;
+    }
+  }
+  mdnsName[pos] = '\0';
+
+  if (!MDNS.begin(mdnsName)) {
+    WIFI_DEBUG_PRINTLN("mDNS failed to start!");
+  } else {
+    MDNS.addService("meshcore", "tcp", TCP_PORT);
+    MDNS.addServiceTxt("meshcore", "tcp", "node-name", nodeName);
+    MDNS.addServiceTxt("meshcore", "tcp", "firmware-version", FIRMWARE_VERSION);
+    char protocol[12];
+    snprintf(protocol, sizeof(protocol), "%d", (int)FIRMWARE_VER_CODE);
+    MDNS.addServiceTxt("meshcore", "tcp", "protocol-version", (const char*)protocol);
+    MDNS.addServiceTxt("meshcore", "tcp", "build-date", __DATE__);
+    MDNS.addServiceTxt("meshcore", "tcp", "build-time", __TIME__);
+  }
+#endif
+
 // add hardware serial interface
 #if defined(SERIAL_RX)
   companion_serial.setPins(SERIAL_RX, SERIAL_TX);
@@ -321,27 +362,30 @@ void setup() {
 
 // add bitchat bridge, must be after the bluetooth interface has been started
 #if defined(ENABLE_BITCHAT) && (defined(ESP32) || defined(NRF52_PLATFORM))
-  bitchat_bridge = new BitchatBridge(the_mesh, the_mesh.self_id, the_mesh.getNodeName(),
-                                    the_mesh.getNodePrefs()->path_hash_mode);
-  if (bitchat_bridge == nullptr) {
-    Serial.println("ERROR: BitchatBridge allocation failed!");
-  } else {
+  // Static storage avoids ~2 KB heap allocation/fragmentation on nRF52 and ESP32
+  alignas(BitchatBridge) static uint8_t bitchat_bridge_storage[sizeof(BitchatBridge)];
+  bitchat_bridge = new (bitchat_bridge_storage) BitchatBridge(
+      the_mesh, the_mesh.self_id, the_mesh.getNodeName(),
+      the_mesh.getNodePrefs()->path_hash_mode,
+      the_mesh.getNodePrefs()->bitchat_region,
+      the_mesh.getNodePrefs()->default_scope_key);
+  {
     bitchat_bridge->begin();
   #if defined(BLE_PIN_CODE) && defined(ESP32)
     // share the BLE server with the MeshCore companion interface
     if (bluetooth_interface.getBLEServer() != nullptr
           && bitchat_bridge->attachBLEService(bluetooth_interface.getBLEServer())) {
       bluetooth_interface.setBitchatService(&bitchat_bridge->getBLEService());
-      Serial.println("Bitchat BLE service attached");
+      BITCHAT_SERIAL.println("Bitchat BLE service attached");
     } else {
-      Serial.println("ERROR: Failed to attach Bitchat BLE service!");
+      BITCHAT_SERIAL.println("ERROR: Failed to attach Bitchat BLE service!");
     }
   #else
     // no companion BLE interface, Bitchat owns the BLE stack
     if (bitchat_bridge->beginStandalone(the_mesh.getNodeName())) {
-      Serial.println("Bitchat BLE service started (standalone mode)");
+      BITCHAT_SERIAL.println("Bitchat BLE service started (standalone mode)");
     } else {
-      Serial.println("ERROR: Failed to start Bitchat BLE service!");
+      BITCHAT_SERIAL.println("ERROR: Failed to start Bitchat BLE service!");
     }
   #endif
     the_mesh.initBitchat(bitchat_bridge);
@@ -356,17 +400,38 @@ void setup() {
 #endif
 
 #ifdef DISPLAY_CLASS
-  ui_task.begin(disp, &sensors, the_mesh.getNodePrefs());  // still want to pass this in as dependency, as prefs might be moved
+  ui_task.begin(disp, &sensors, the_mesh.getNodePrefs(), &interface_manager, &the_mesh, the_mesh.getBLEPin(), FIRMWARE_VERSION, FIRMWARE_BUILD_DATE);
   the_mesh.setListener(&ui_task);
+#ifdef EINK_REFRESH_LOOP
+  if (disp != NULL) disp->setBusyHook(loopDuringDisplayRefresh);
+#endif
 #endif
 
   board.onBootComplete();
 }
 
-void loop() {
+// Work that must keep running even while the UI is blocked (e.g. by an e-ink refresh).
+// Called from loop() and from the display busy hook, so both always run the same set.
+static void loopCore() {
   the_mesh.loop();
   interface_manager.loop();
   sensors.loop();
+}
+
+#if defined(DISPLAY_CLASS) && defined(EINK_REFRESH_LOOP)
+// Runs from inside the e-ink busy wait, so radio/BLE/sensors keep going during a panel refresh.
+// Must not touch the display: UI listener callbacks only update state and schedule the next frame.
+static void loopDuringDisplayRefresh() {
+  static bool active = false;
+  if (active) return;
+  active = true;
+  loopCore();
+  active = false;
+}
+#endif
+
+void loop() {
+  loopCore();
 #ifdef DISPLAY_CLASS
   ui_task.loop();
 #endif
@@ -388,7 +453,7 @@ void loop() {
 #endif
   }
 
-#if defined(NRF52_SERIES) && defined(ENABLE_BITCHAT)  // stack diagnostics live in the bitchat sources
+#if defined(NRF52_SERIES) && defined(ENABLE_BITCHAT) && BITCHAT_DEBUG_SERIAL_ENABLED  // stack diagnostics, debug builds only
   // Print stack usage every 10 seconds for diagnostics
   static uint32_t last_stack_print = 0;
   if (millis() - last_stack_print >= 10000) {
