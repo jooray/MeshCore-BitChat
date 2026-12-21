@@ -154,6 +154,21 @@ public:
                                uint64_t timestamp, uint8_t ttl);
     static const uint8_t* findTLV(const uint8_t* payload, size_t len, uint8_t type, uint8_t* outLen);
 
+    /**
+     * REQUEST_SYNC TLV 0x04: little-endian bitfield (1..8 bytes) of the packet types a sync
+     * round asks for. Returns false when the request carries no (valid) types TLV, which
+     * means "all types" for older apps.
+     */
+    static bool readRequestSyncTypes(const uint8_t* payload, size_t len, uint64_t* outTypes);
+    /** True if the sync types bitfield covers msgType (bit table shared by Android and iOS) */
+    static bool syncTypesInclude(uint64_t types, uint8_t msgType);
+    /**
+     * Turn cached wire bytes into a REQUEST_SYNC reply in place: TTL 0 and the iOS
+     * request-sync-response flag (0x10), which iOS needs to accept a packet older than its
+     * 2-minute live window. Both are outside the signature; Android ignores the flag.
+     */
+    static void markSyncReplay(uint8_t* wire, size_t len);
+
     static int inflatePayload(const uint8_t* in, size_t inLen, uint8_t* out, size_t outCap,
                               uint8_t version = BITCHAT_VERSION);
     static bool decompressPayload(BitchatMessage& msg);

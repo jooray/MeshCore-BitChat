@@ -402,6 +402,16 @@ void BitchatBridge::handleRequestSync(const BitchatMessage& msg) {
     GCSFilter filter;
     bool hasFilter = parseGCSFilter(msg.payload, msg.payloadLength, filter);
 
+    // The apps sync in rounds per packet type (TLV 0x04). The history holds only public
+    // messages, so answer only a round that asks for them (or one without the TLV).
+    uint64_t syncTypes = 0;
+    if (BitchatProtocol::readRequestSyncTypes(msg.payload, msg.payloadLength, &syncTypes) &&
+        !BitchatProtocol::syncTypesInclude(syncTypes, BITCHAT_MSG_MESSAGE)) {
+        BITCHAT_DEBUG_PRINTLN("REQUEST_SYNC round without messages, only announcing");
+        _pendingSyncAnnounce = true;
+        return;
+    }
+
     uint32_t now = millis();
     for (size_t i = 0; i < MESSAGE_HISTORY_SIZE; i++) {
         if (_messageHistory[i].len > 0 &&
@@ -428,9 +438,10 @@ void BitchatBridge::handleRequestSync(const BitchatMessage& msg) {
         }
 
 #if defined(ESP32) || defined(NRF52_PLATFORM)
-        // Replay exact wire bytes with TTL 0 so compressed/v2 signatures stay valid
+        // Replay exact wire bytes so compressed/v2 signatures stay valid, with TTL 0 and
+        // the iOS sync-response flag (iOS drops older non-RSR packets as clock skew)
         memcpy(g_wireBuffer, c.wire, c.len);
-        g_wireBuffer[2] = 0;
+        BitchatProtocol::markSyncReplay(g_wireBuffer, c.len);
         _bleService.broadcastRaw(g_wireBuffer, c.len);
         sent++;
 #endif

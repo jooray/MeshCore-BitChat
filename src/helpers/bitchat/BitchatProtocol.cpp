@@ -418,6 +418,44 @@ size_t BitchatProtocol::signingPreimage(const BitchatMessage& msg, uint8_t* buff
     return applyPKCS7Padding(buffer, len, maxLength);
 }
 
+bool BitchatProtocol::readRequestSyncTypes(const uint8_t* payload, size_t len, uint64_t* outTypes) {
+    // RequestSyncPacket TLV: [type:1][length:2 BE][value]
+    size_t off = 0;
+    while (payload != nullptr && off + 3 <= len) {
+        uint8_t t = payload[off];
+        uint16_t l = readBE16(&payload[off + 1]);
+        off += 3;
+        if (off + l > len) return false;
+        if (t == 0x04 && l >= 1 && l <= 8) {
+            uint64_t v = 0;
+            for (uint16_t i = 0; i < l; i++) v |= static_cast<uint64_t>(payload[off + i]) << (8 * i);
+            *outTypes = v;
+            return true;
+        }
+        off += l;
+    }
+    return false;
+}
+
+bool BitchatProtocol::syncTypesInclude(uint64_t types, uint8_t msgType) {
+    int bit;
+    switch (msgType) {
+        case BITCHAT_MSG_ANNOUNCE:        bit = 0; break;
+        case BITCHAT_MSG_MESSAGE:         bit = 1; break;
+        case BITCHAT_MSG_LEAVE:           bit = 2; break;
+        case BITCHAT_MSG_FRAGMENT_NEW:    bit = 5; break;
+        case BITCHAT_MSG_FILE_TRANSFER:   bit = 7; break;
+        default: return false;
+    }
+    return (types >> bit) & 1ULL;
+}
+
+void BitchatProtocol::markSyncReplay(uint8_t* wire, size_t len) {
+    if (wire == nullptr || len < BITCHAT_HEADER_SIZE) return;
+    wire[2] = 0;                      // TTL = SYNC_TTL_HOPS
+    wire[11] |= BITCHAT_FLAG_IS_RSR;  // flags byte, same offset in v1 and v2
+}
+
 void BitchatProtocol::createAnnounce(BitchatMessage& msg, uint64_t senderId, const char* nickname,
                                      const uint8_t* noisePublicKey, const uint8_t* signingPublicKey,
                                      uint64_t timestamp, uint8_t ttl) {

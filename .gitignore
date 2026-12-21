@@ -16,7 +16,6 @@ cmake-*
 compile_commands.json
 releases/
 CLAUDE.md
-AGENTS.md
 .venv/
 venv/
 platformio.local.ini
