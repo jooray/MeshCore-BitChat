@@ -158,6 +158,11 @@ the sender and a part counter:
 ```
 Parts are cut at whitespace where possible and never inside a UTF-8 character.
 
+Bytes that are not valid UTF-8 (a text or a name cut inside a letter or an emoji by the sender's
+length limit) are removed before a message goes out: iOS decodes announces and messages strictly
+and ignores one that fails. The node name in the announce is cut to 13 bytes on a character
+boundary.
+
 ### Long Messages
 
 MeshCore packets have a ~127-byte payload limit. Long Bitchat messages are automatically split into multiple parts with `[1/N]` indicators.
@@ -251,9 +256,10 @@ This matches MeshCore's hashtag room key derivation.
 The bridge is written against the **Bitchat v2.0 binary protocol** (the whitepaper no longer
 carries a version number; it is dated "December 2026" and last changed on 2026-12-18 in
 `78c4e509`, which dropped the relay of the not-yet-used `ANNOUNCE_V2`). Last cross-checked on
-**2026-12-21** against `permissionlesstech/bitchat-android` **v2.2.0** and main at `718d26db`
-(2026-12-21), and `permissionlesstech/bitchat` (iOS) **v2.2.3** and main at `2088848b`
-(2026-12-20). The previous check was 2026-11-12 (Android main `14ab73c`, iOS v1.8.0 `04995f6`).
+**2026-12-24** against `permissionlesstech/bitchat-android` **v2.2.0** and main at `c6dd0845`
+(2026-12-23), and `permissionlesstech/bitchat` (iOS) **v2.2.4** and main at `ac1d3978`
+(2026-12-23). The previous check was 2026-12-21 (Android main `718d26db`, iOS v2.2.3 and main
+`2088848b`).
 
 What the bridge implements:
 
@@ -262,7 +268,7 @@ What the bridge implements:
 | Packet version | Emits **v1** (14-byte header, 2-byte payload length); parses v1 and v2, skipping the v2 source route (`HAS_ROUTE`). Both apps still accept v1 (`decode()` rejects only versions other than 1 and 2). |
 | Peer ID | `senderID` = first 8 bytes of `SHA-256(noise static public key)`, little-endian. **Mandatory**: `AnnouncementIdentityValidator` rejects any ANNOUNCE whose senderID is not derived this way. |
 | Noise static key | Curve25519 key derived from the node's Ed25519 identity (birational map). No Noise handshake is implemented, so bridge DMs are not possible. |
-| Announce TLVs | `0x01` nickname, `0x02` noise pubkey, `0x03` Ed25519 signing key — all three required by the app. Optional `0x04` direct neighbours, `0x05` capabilities and `0x06` bridge geohash are not sent (the bridge supports none of those features; the decoders skip unknown TLVs). Android now also emits and parses `0x06`. |
+| Announce TLVs | `0x01` nickname (at most 13 bytes, valid UTF-8), `0x02` noise pubkey, `0x03` Ed25519 signing key — all three required by the app. Optional `0x04` direct neighbours, `0x05` capabilities and `0x06` bridge geohash are not sent (the bridge supports none of those features; the decoders skip unknown TLVs). Android now also emits and parses `0x06`. |
 | Signing | Ed25519 over the **PKCS#7-padded** encoding with TTL forced to `SYNC_TTL_HOPS = 0`, the signature omitted and the RSR flag cleared. The preimage keeps the old padding rule (256/512/1024/2048 with 16 bytes of headroom, iOS `signingBlockSize`), not the 256-byte stride iOS 2.x uses for Noise frames on the wire. |
 | iOS signature check | iOS up to 2.1.1 verified by re-encoding the received packet, which zlib-compresses any payload of **100 bytes or more** with under 90% unique bytes, so a longer uncompressed message failed verification. iOS **2.1.2** (#2087) verifies over the received wire payload, as Android does since #863. The bridge still splits MeshCore → Bitchat messages into payloads of at most `BITCHAT_MAX_PUBLIC_PAYLOAD` = **99 bytes** (build flag) so that phones on older iOS builds keep receiving them; raising it is now safe for current apps. Its announces are at most 83 bytes. |
 | Padding | Only Noise frames are padded on the wire (iOS 2.x: 256-byte stride up to 2048). The receive path tolerates padded and unpadded input. |
@@ -297,6 +303,11 @@ messages for every sync round, including rounds that asked only for fragments or
 new future-timestamp bounds (Android #888 and `BroadcastPacketPolicy`) need nothing from the
 bridge beyond what iOS already required; the packet format, type values, signing and announce
 TLVs are unchanged.
+
+The check of 2026-12-24 found no change in the packet format, type values, signing, announce TLVs,
+REQUEST_SYNC, rate limits or BLE UUIDs. Fixed in the bridge by reading the apps' decoders: a node
+name cut inside a character made iOS reject the announce and with it every message of the bridge,
+and a clock corrected backwards kept two limits in the future, which muted phone messages.
 
 Found in the check of 2026-11-12 and fixed then: longer MeshCore messages were dropped by iOS
 (signature preimage, above); the clock was synced from any received packet, including relayed

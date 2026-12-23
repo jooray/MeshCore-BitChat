@@ -2,6 +2,7 @@
 
 #include "BitchatProtocol.h"
 #include "BitchatTimeSync.h"
+#include "BitchatPartQueue.h"
 
 #if defined(ESP32)
 #include "BitchatBLEService.h"
@@ -451,19 +452,11 @@ private:
     // Pending message parts queue for reliable multi-part message delivery
     // Instead of using mesh's delayed transmission (which can fail silently when pool is exhausted),
     // we queue parts here and send them one at a time with timer-based delays in loop()
-    struct PendingPart {
-        char senderNick[68];    // Includes emoji prefix
-        char text[180];         // Part text with "[X/Y] " indicator
-        uint32_t originalTimestamp;  // Original Bitchat timestamp (seconds) for deterministic hashing
-        bool valid;
-    };
     static const size_t MAX_PENDING_PARTS = 8;  // Queue size (parts 2-8 queued, part 1 sent immediately)
     static const size_t MAX_MESSAGE_PARTS = 8;  // Max parts per message (~1KB) - more is unreliable over LoRa
     static const uint32_t PART_SEND_DELAY_MS = 15000;  // Delay between parts (15s for LoRa reliability)
     // Static to keep ~2KB out of heap
-    static PendingPart _pendingParts[MAX_PENDING_PARTS];
-    size_t _pendingPartsHead;        // Next part to send
-    size_t _pendingPartsTail;        // Next slot to queue into
+    static BitchatPartQueue<MAX_PENDING_PARTS> _pendingParts;
     uint32_t _lastPartSentTime;      // millis() when last part was sent
 
     // Multi-bridge duplicate relay prevention

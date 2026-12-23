@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 
+#include <helpers/bitchat/BitchatPartQueue.h>
 #include <helpers/bitchat/BitchatTextSplit.h>
 
 static std::vector<std::string> splitAll(const char* sender, const char* body, size_t maxPayload,
@@ -169,6 +170,66 @@ TEST(BitchatTextSplit, Utf8FloorHelper) {
   EXPECT_EQ(1u, BitchatTextSplitter::utf8Floor(s, 5, 3));
   EXPECT_EQ(4u, BitchatTextSplitter::utf8Floor(s, 5, 4));
   EXPECT_EQ(5u, BitchatTextSplitter::utf8Floor(s, 5, 9));
+}
+
+TEST(BitchatTextSplit, DropInvalidUtf8KeepsEverythingElse) {
+  const struct { const char *in, *out; } cases[] = {
+    {"", ""},
+    {"plain", "plain"},
+    {"D\xC5\xBE \xF0\x9F\x93\xB1!", "D\xC5\xBE \xF0\x9F\x93\xB1!"},
+    {"cut \xF0\x9F\x98", "cut "},                 // sequence cut at the end
+    {"a\x80" "b\xFF" "c", "abc"},                  // stray bytes
+    {"\xF0\x9F" "abc", "abc"},                     // sequence cut in the middle
+    {"\xED\xA0\x80x\xC0\xAFy", "xy"},            // surrogate, overlong
+  };
+  for (auto& c : cases) {
+    char buf[64];
+    strcpy(buf, c.in);
+    BitchatTextSplitter::dropInvalidUtf8(buf);
+    EXPECT_STREQ(c.out, buf);
+  }
+}
+
+TEST(BitchatTextSplit, CopyUtf8CutsOnACodePoint) {
+  char buf[8];
+  BitchatTextSplitter::copyUtf8(buf, sizeof(buf), "abcdef\xC5\xBE", 8);
+  EXPECT_STREQ("abcdef", buf);
+  BitchatTextSplitter::copyUtf8(buf, sizeof(buf), "abcde\xC5\xBE", 7);
+  EXPECT_STREQ("abcde\xC5\xBE", buf);
+  BitchatTextSplitter::copyUtf8(buf, sizeof(buf), "abcXYZ", 3);  // not NUL-terminated at len
+  EXPECT_STREQ("abc", buf);
+}
+
+TEST(BitchatPartQueue, FullQueueKeepsTheWaitingParts) {
+  BitchatPartQueue<8> q;
+  // two messages of 8 parts each: part 1 goes out at once, 7 wait
+  int accepted = 0;
+  for (int i = 2; i <= 8; i++) accepted += q.push("a", ("first " + std::to_string(i)).c_str(), 100);
+  for (int i = 2; i <= 8; i++) accepted += q.push("b", ("second " + std::to_string(i)).c_str(), 200);
+  EXPECT_EQ(8, accepted);
+  for (int i = 2; i <= 8; i++) {
+    ASSERT_NE(nullptr, q.front());
+    EXPECT_EQ("first " + std::to_string(i), q.front()->text);
+    EXPECT_STREQ("a", q.front()->senderNick);
+    EXPECT_EQ(100u, q.front()->originalTimestamp);
+    q.pop();
+  }
+  ASSERT_NE(nullptr, q.front());
+  EXPECT_STREQ("second 2", q.front()->text);
+  q.pop();
+  EXPECT_EQ(nullptr, q.front());
+}
+
+TEST(BitchatPartQueue, WrapsAround) {
+  BitchatPartQueue<3> q;
+  for (int i = 0; i < 10; i++) {
+    ASSERT_TRUE(q.push("n", std::to_string(i).c_str(), i));
+    ASSERT_TRUE(q.push("n", "x", i));
+    EXPECT_EQ(std::to_string(i), q.front()->text);
+    q.pop();
+    q.pop();
+    EXPECT_EQ(0u, q.size());
+  }
 }
 
 int main(int argc, char **argv) {

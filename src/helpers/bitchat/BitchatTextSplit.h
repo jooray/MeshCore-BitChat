@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "../UTF8Helpers.h"
+
 // Largest payload (bytes) of one public MESSAGE sent from MeshCore to Bitchat.
 //
 // iOS Bitchat up to at least 1.8.0 rebuilds the signature preimage with BinaryProtocol.encode(),
@@ -107,6 +109,31 @@ public:
         for (int i = 0; i < 3 && c > 0 && (((uint8_t)s[c]) & 0xC0) == 0x80; i++) c--;
         if ((((uint8_t)s[c]) & 0xC0) == 0x80) return maxBytes;  // malformed input: hard cut
         return c;
+    }
+
+    /**
+     * Remove every byte of s that is not part of a valid UTF-8 sequence, in place. iOS ignores
+     * an ANNOUNCE or a MESSAGE that does not decode as UTF-8, so nothing else may go out.
+     */
+    static void dropInvalidUtf8(char* s) {
+        char* w = s;
+        const char* r = s;
+        while (*r) {
+            size_t n = mesh::validUtf8PrefixLength(r, strlen(r));
+            memmove(w, r, n);
+            w += n;
+            r += n;
+            if (*r) r++;
+        }
+        *w = '\0';
+    }
+
+    /** Copy at most cap - 1 bytes of src[0..len) into dst as a valid UTF-8 C string */
+    static void copyUtf8(char* dst, size_t cap, const char* src, size_t len) {
+        size_t n = utf8Floor(src, len, cap - 1);
+        memcpy(dst, src, n);
+        dst[n] = '\0';
+        dropInvalidUtf8(dst);
     }
 
 private:

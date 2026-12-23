@@ -1,5 +1,6 @@
 #include "BitchatProtocol.h"
 #include "BitchatDebugSerial.h"
+#include "BitchatTextSplit.h"
 #include "../../Utils.h"
 
 #if defined(ESP32)
@@ -469,11 +470,12 @@ void BitchatProtocol::createAnnounce(BitchatMessage& msg, uint64_t senderId, con
 
     size_t offset = 0;
     if (nickname != nullptr && nickname[0] != '\0') {
-        size_t nickLen = strlen(nickname);
-        if (nickLen > 13) nickLen = 13;
+        char nick[BITCHAT_MAX_ANNOUNCE_NICK + 1];
+        BitchatTextSplitter::copyUtf8(nick, sizeof(nick), nickname, strlen(nickname));
+        size_t nickLen = strlen(nick);
         msg.payload[offset++] = BITCHAT_TLV_NICKNAME;
         msg.payload[offset++] = static_cast<uint8_t>(nickLen);
-        memcpy(&msg.payload[offset], nickname, nickLen);
+        memcpy(&msg.payload[offset], nick, nickLen);
         offset += nickLen;
     }
     if (noisePublicKey != nullptr) {

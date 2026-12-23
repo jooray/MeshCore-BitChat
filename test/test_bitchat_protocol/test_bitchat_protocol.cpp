@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <cstring>
+#include <string>
 #include <vector>
 
 extern "C" {
@@ -156,6 +157,28 @@ TEST(BitchatProtocol, FindTLVExtractsFields) {
   EXPECT_EQ(0xAD, val[1]);
 
   EXPECT_EQ(nullptr, BitchatProtocol::findTLV(tlv, sizeof(tlv), BITCHAT_TLV_ED25519_PUBKEY, &vlen));
+}
+
+TEST(BitchatProtocol, AnnounceNicknameIsCutOnACodePoint) {
+  // iOS decodes the nickname as strict UTF-8 and ignores the announce, and with it every
+  // message of this peer, when that fails
+  const struct { const char *name, *sent; } cases[] = {
+    {"Horna Dolna", "Horna Dolna"},
+    {"Kosice-Barca-Sever", "Kosice-Barca-"},
+    {"Stary Hrad \xF0\x9F\x8F\xB0", "Stary Hrad "},
+    {"twelve bytes\xC5\xBE", "twelve bytes"},
+    {"Bad\xF0\x9F name", "Bad name"},
+  };
+  uint8_t key[32] = {1};
+  for (auto& c : cases) {
+    BitchatMessage m;
+    BitchatProtocol::createAnnounce(m, 1, c.name, key, key, 1, 7);
+    uint8_t len = 0;
+    const uint8_t* nick = BitchatProtocol::findTLV(m.payload, m.payloadLength, BITCHAT_TLV_NICKNAME, &len);
+    ASSERT_NE(nullptr, nick);
+    EXPECT_EQ(std::string(c.sent), std::string(reinterpret_cast<const char*>(nick), len));
+    EXPECT_NE(nullptr, BitchatProtocol::findTLV(m.payload, m.payloadLength, BITCHAT_TLV_ED25519_PUBKEY, &len));
+  }
 }
 
 int main(int argc, char** argv) {

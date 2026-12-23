@@ -65,7 +65,7 @@ static void dumpPacketHex(const char* label, const uint8_t* data, size_t len) {
 // Static member definitions to keep large buffers out of heap allocation
 BitchatBridge::CachedMessage BitchatBridge::_messageHistory[MESSAGE_HISTORY_SIZE];
 BitchatBridge::FragmentBuffer BitchatBridge::_fragmentBuffers[MAX_FRAGMENT_BUFFERS];
-BitchatBridge::PendingPart BitchatBridge::_pendingParts[MAX_PENDING_PARTS];
+BitchatPartQueue<BitchatBridge::MAX_PENDING_PARTS> BitchatBridge::_pendingParts;
 BitchatDuplicateCache BitchatBridge::_duplicateCache;
 uint8_t BitchatBridge::_reassembledRaw[BitchatBridge::REASSEMBLY_BUFFER_SIZE];
 BitchatBridge::PeerInfo BitchatBridge::_peerCache[PEER_CACHE_SIZE];
@@ -210,13 +210,6 @@ BitchatBridge::BitchatBridge(mesh::Mesh& mesh, mesh::LocalIdentity& identity, co
         _messageHistory[i].addedTimeMs = 0;
     }
 
-    // Initialize pending parts queue
-    for (size_t i = 0; i < MAX_PENDING_PARTS; i++) {
-        _pendingParts[i].valid = false;
-        _pendingParts[i].originalTimestamp = 0;
-    }
-    _pendingPartsHead = 0;
-    _pendingPartsTail = 0;
     _lastPartSentTime = 0;
 
     // Initialize pending relays queue (multi-bridge dedup)
@@ -783,10 +776,8 @@ bool BitchatBridge::parseAnnounceTLV(const uint8_t* payload, size_t len, char* n
         if (offset + length > len) break;
 
         if (type == BITCHAT_TLV_NICKNAME && length > 0) {
-            size_t toCopy = (length < nickLen - 1) ? length : nickLen - 1;
-            memcpy(nickname, &payload[offset], toCopy);
-            nickname[toCopy] = '\0';
-            return true;
+            BitchatTextSplitter::copyUtf8(nickname, nickLen, reinterpret_cast<const char*>(&payload[offset]), length);
+            return nickname[0] != '\0';
         }
         offset += length;
     }
@@ -945,6 +936,10 @@ void BitchatBridge::adoptTime(uint64_t packetTimestamp, bool verified) {
         // Used to drop messages older than our first sync (stale history after reboot)
         _bootTimestamp = packetTimestamp;
     }
+    // Both limits were taken from the clock now being corrected. Left ahead of it they would
+    // drop every phone message and send every outgoing one with a time in the future.
+    if (_bootTimestamp > packetTimestamp) _bootTimestamp = packetTimestamp;
+    if (_lastTxTimestamp > packetTimestamp) _lastTxTimestamp = packetTimestamp;
     _timeSynced = true;
     _timeSyncVerified = verified;
     BITCHAT_DEBUG_PRINTLN("Time synced from %s announce: moved %ld s",
@@ -1615,35 +1610,17 @@ void BitchatBridge::sendSingleMessageToMesh(const char* senderNick, const char* 
 }
 
 bool BitchatBridge::queueMessagePart(const char* senderNick, const char* text, uint32_t originalTimestamp) {
-    // Find next available slot in circular queue
-    size_t nextTail = (_pendingPartsTail + 1) % MAX_PENDING_PARTS;
-    if (nextTail == _pendingPartsHead && _pendingParts[_pendingPartsTail].valid) {
-        // Queue is full
+    if (!_pendingParts.push(senderNick, text, originalTimestamp)) {
         BITCHAT_DEBUG_PRINTLN("Pending parts queue full, dropping part");
         return false;
     }
-
-    strncpy(_pendingParts[_pendingPartsTail].senderNick, senderNick,
-            sizeof(_pendingParts[_pendingPartsTail].senderNick) - 1);
-    _pendingParts[_pendingPartsTail].senderNick[sizeof(_pendingParts[_pendingPartsTail].senderNick) - 1] = '\0';
-
-    strncpy(_pendingParts[_pendingPartsTail].text, text,
-            sizeof(_pendingParts[_pendingPartsTail].text) - 1);
-    _pendingParts[_pendingPartsTail].text[sizeof(_pendingParts[_pendingPartsTail].text) - 1] = '\0';
-
-    _pendingParts[_pendingPartsTail].originalTimestamp = originalTimestamp;
-    _pendingParts[_pendingPartsTail].valid = true;
-    _pendingPartsTail = nextTail;
-
     BITCHAT_DEBUG_PRINTLN("Queued message part for delayed sending");
     return true;
 }
 
 void BitchatBridge::processPendingParts() {
-    // Check if we have pending parts to send
-    if (_pendingPartsHead == _pendingPartsTail && !_pendingParts[_pendingPartsHead].valid) {
-        return;  // Queue is empty
-    }
+    const BitchatPendingPart* part = _pendingParts.front();
+    if (part == nullptr) return;
 
     // Check if enough time has passed since last part was sent
     uint32_t now = millis();
@@ -1651,16 +1628,10 @@ void BitchatBridge::processPendingParts() {
         return;  // Not time yet
     }
 
-    // Send the next part
-    if (_pendingParts[_pendingPartsHead].valid) {
-        BITCHAT_DEBUG_PRINTLN("Sending queued part: %s", _pendingParts[_pendingPartsHead].text);
-        sendSingleMessageToMesh(_pendingParts[_pendingPartsHead].senderNick,
-                                 _pendingParts[_pendingPartsHead].text,
-                                 _pendingParts[_pendingPartsHead].originalTimestamp);
-        _pendingParts[_pendingPartsHead].valid = false;
-        _pendingPartsHead = (_pendingPartsHead + 1) % MAX_PENDING_PARTS;
-        _lastPartSentTime = now;
-    }
+    BITCHAT_DEBUG_PRINTLN("Sending queued part: %s", part->text);
+    sendSingleMessageToMesh(part->senderNick, part->text, part->originalTimestamp);
+    _pendingParts.pop();
+    _lastPartSentTime = now;
 }
 
 bool BitchatBridge::queuePendingRelay(const char* senderNick, const char* content, uint32_t bitchatTimestamp) {
@@ -2175,6 +2146,7 @@ void BitchatBridge::enqueueBitchatOutbound(const char* senderName, const char* t
     for (size_t i = 0; i < chunks; i++) {
         size_t slot = (g_txQueueHead + g_txQueueCount) % BITCHAT_TX_QUEUE_SIZE;
         splitter.next(g_txQueue[slot]);
+        BitchatTextSplitter::dropInvalidUtf8(g_txQueue[slot]);
         g_txQueueCount++;
     }
     BITCHAT_DEBUG_PRINTLN("TX queued %u chunk(s) for Bitchat (%u waiting%s)", (unsigned)chunks,

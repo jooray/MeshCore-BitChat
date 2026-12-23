@@ -62,6 +62,7 @@ enum BitchatMessageType : uint8_t {
 
 // Announce payload TLV types
 #define BITCHAT_TLV_NICKNAME 0x01
+#define BITCHAT_MAX_ANNOUNCE_NICK 13  // bytes, cut on a code point
 #define BITCHAT_TLV_NOISE_PUBKEY 0x02
 #define BITCHAT_TLV_ED25519_PUBKEY 0x03
 

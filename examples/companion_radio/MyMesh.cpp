@@ -13,6 +13,7 @@
 #if defined(ENABLE_BITCHAT) && (defined(ESP32) || defined(NRF52_PLATFORM))
 #include <helpers/bitchat/BitchatBridge.h>
 #include <helpers/bitchat/BitchatDebugSerial.h>
+#include <helpers/bitchat/BitchatTextSplit.h>
 #endif
 
 #define CMD_APP_START                 1
@@ -595,10 +596,7 @@ void MyMesh::onChannelMessageRecv(const mesh::GroupChannel &channel, mesh::Packe
     const char* colonPos = strchr(text, ':');
     if (colonPos != nullptr && colonPos > text) {
       char senderName[32];
-      size_t senderLen = colonPos - text;
-      if (senderLen >= sizeof(senderName)) senderLen = sizeof(senderName) - 1;
-      memcpy(senderName, text, senderLen);
-      senderName[senderLen] = '\0';
+      BitchatTextSplitter::copyUtf8(senderName, sizeof(senderName), text, colonPos - text);
 
       const char* msgText = colonPos + 1;
       while (*msgText == ' ') msgText++;  // Skip leading space
