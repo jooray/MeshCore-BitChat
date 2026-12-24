@@ -320,7 +320,7 @@ The release procedure (env list, naming, size limits, `gh release create`, hardw
 is in [`AGENTS.md`](../AGENTS.md). The short version:
 
 ```bash
-export FIRMWARE_VERSION=v0.10-bitchat
+export FIRMWARE_VERSION=v0.11-bitchat
 
 # Build individual targets
 sh build.sh build-firmware Heltec_WSL3_companion_radio_usb_bitchat

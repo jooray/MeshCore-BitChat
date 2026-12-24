@@ -132,8 +132,8 @@ The bridge's own tests are `test/test_bitchat_protocol`, `test_bitchat_split` an
 ```bash
 pio run -e <env>                                    # one env
 pio project config | grep -E '^env:.*bitchat'       # the envs a release ships
-FIRMWARE_VERSION=v0.10-bitchat sh build.sh build-firmware <env>   # one env with version info
-FIRMWARE_VERSION=v0.10-bitchat sh build.sh build-bitchat-firmwares
+FIRMWARE_VERSION=v0.11-bitchat sh build.sh build-firmware <env>   # one env with version info
+FIRMWARE_VERSION=v0.11-bitchat sh build.sh build-bitchat-firmwares
 ```
 
 `build.sh build-bitchat-firmwares` builds every env whose name **contains** `bitchat`

@@ -21,7 +21,7 @@ mesh, and back.
 |---|---|---|
 | Base | Original MeshCore, Arduino/PlatformIO | [ZephCore](https://github.com/liquidraver/ZephCore), Zephyr RTOS |
 | Repo | you are here | [jooray/zephcore-bitchat](https://github.com/jooray/zephcore-bitchat) |
-| Release | [v0.10-bitchat](https://github.com/jooray/MeshCore-BitChat/releases/tag/v0.10-bitchat) (37 board builds) | [v0.9-zephcore-bitchat](https://github.com/jooray/zephcore-bitchat/releases/tag/v0.9-zephcore-bitchat) (35 board builds) |
+| Release | [v0.11-bitchat](https://github.com/jooray/MeshCore-BitChat/releases/tag/v0.11-bitchat) (37 board builds) | [v0.11-zephcore-bitchat](https://github.com/jooray/zephcore-bitchat/releases/tag/v0.11-zephcore-bitchat) (35 board builds) |
 | RTOS / BLE stack | Arduino (FreeRTOS on ESP32, SoftDevice on nRF52) | Zephyr, one BLE stack for every chip |
 | Boards | ESP32, nRF52 | nRF52840, ESP32-S3, nRF54L15 |
 
